@@ -1,0 +1,116 @@
+# Publica uma versão da Agenda Receita Saúde: instalador (com Google) + pacote de atualização assinado.
+# O código fica no repositório privado WalterMuzel/agenda-receita-saude (lido com a chave só de leitura).
+# Rodar: Actions > publicar > Run workflow (ou: python empacotamento/publicar_atualizacao.py publicar).
+name: publicar
+on:
+  workflow_dispatch:
+    inputs:
+      notas:
+        description: "O que mudou (aparece na página da versão)"
+        required: false
+        default: ""
+      ref:
+        description: "Branch ou tag do código"
+        required: false
+        default: "main"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publicar
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: codigo
+    steps:
+      - name: Baixar o código (repositório privado)
+        uses: actions/checkout@v4
+        with:
+          repository: WalterMuzel/agenda-receita-saude
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.CODIGO_DEPLOY_KEY }}
+          path: codigo
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Versão
+        id: versao
+        run: |
+          $v = (Select-String -Path app/__init__.py -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          if (-not $v) { throw "Não achei a versão em app/__init__.py" }
+          gh release view "v$v" --repo "$env:GITHUB_REPOSITORY" *> $null
+          if ($LASTEXITCODE -eq 0) { throw "A versão $v já foi publicada. Suba a versão em app/__init__.py." }
+          $global:LASTEXITCODE = 0
+          "v=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Publicando a versão $v"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Segredos (Google e chave de assinatura)
+        env:
+          GOOGLE_OAUTH_JSON: ${{ secrets.GOOGLE_OAUTH_JSON }}
+          CHAVE: ${{ secrets.ATUALIZACAO_CHAVE_PRIVADA }}
+        run: |
+          if (-not $env:GOOGLE_OAUTH_JSON) { throw "Falta o segredo GOOGLE_OAUTH_JSON." }
+          if (-not $env:CHAVE) { throw "Falta o segredo ATUALIZACAO_CHAVE_PRIVADA." }
+          [IO.File]::WriteAllText("$PWD/google-oauth.json", $env:GOOGLE_OAUTH_JSON)
+          [IO.File]::WriteAllText("$PWD/chave-atualizacao-PRIVADA.pem", $env:CHAVE)
+
+      - name: Dependências
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r empacotamento/requirements-build.txt
+
+      - name: Configuração do build (exige o Google)
+        env:
+          EXIGIR_GOOGLE: "1"
+        run: python empacotamento/gerar_segredos.py
+
+      - name: Testes, conferência do motor e pacote de atualização assinado
+        env:
+          NOTAS: ${{ inputs.notas }}
+        run: python empacotamento/publicar_atualizacao.py pacote --notas "$env:NOTAS"
+
+      - name: PyInstaller
+        run: python -m PyInstaller empacotamento/agenda.spec --noconfirm --clean --distpath dist --workpath build
+
+      - name: Autoteste do programa
+        run: |
+          $p = Start-Process dist/AgendaReceitaSaude/AgendaReceitaSaude.exe -ArgumentList '--verificar','verif.txt' -PassThru -Wait
+          Get-Content verif.txt
+          if ($p.ExitCode -ne 0) { throw "Autoteste falhou" }
+
+      - name: Instalador (Inno Setup)
+        env:
+          V: ${{ steps.versao.outputs.v }}
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DSaida=$PWD\dist" "/DVersao=$env:V" empacotamento\instalador.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup falhou" }
+          Copy-Item "dist/AgendaReceitaSaude-Setup-$env:V.exe" dist/AgendaReceitaSaude-Setup.exe
+
+      - name: Apagar segredos do disco
+        if: always()
+        run: Remove-Item -Force -ErrorAction SilentlyContinue google-oauth.json, chave-atualizacao-PRIVADA.pem, app/_segredos_build.py, empacotamento/_build_info.py
+
+      - name: Publicar a versão
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.versao.outputs.v }}
+          NOTAS: ${{ inputs.notas }}
+        run: |
+          $notas = if ($env:NOTAS) { $env:NOTAS } else { "Agenda Receita Saúde $env:V" }
+          gh release create "v$env:V" --repo "$env:GITHUB_REPOSITORY" --title "Versão $env:V" --notes "$notas" --latest `
+            "dist/AgendaReceitaSaude-Setup.exe" "dist/AgendaReceitaSaude-Setup-$env:V.exe" `
+            "dist/atualizacao/atualizacao.json" "dist/atualizacao/app-$env:V.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Não foi possível criar a versão" }

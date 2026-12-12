@@ -1,6 +1,6 @@
 # Política de privacidade — Agenda Receita Saúde
 
-A Agenda Receita Saúde é um programa instalado no computador de quem atende (Windows). Ela não tem servidor próprio: **os dados de pacientes, sessões e recibos ficam só no computador**, num banco de dados local criptografado. Ninguém além de quem usa o programa tem acesso a eles, nem quem desenvolveu o programa.
+A Agenda Receita Saúde é um programa instalado no computador de quem atende (Windows). Ela não tem servidor próprio: **os dados de pacientes, sessões e recibos ficam só no computador**, num banco de dados local, com os dados sensíveis criptografados. Ninguém além de quem usa o programa tem acesso a eles, nem quem desenvolveu o programa.
 
 ## Conexão com o Google (opcional)
 
